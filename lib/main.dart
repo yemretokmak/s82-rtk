@@ -16,6 +16,7 @@ import 'map_page.dart';
 import 'ncz.dart';
 import 'project.dart';
 import 'projects_page.dart';
+import 'stake_line.dart';
 
 const acc = Color(0xFFFFB020);
 const green = Color(0xFF3CC85A);
@@ -130,6 +131,13 @@ class _HomeState extends State<Home> {
     final t = target;
     Beeper.active = tab == 3 || tab == 4;
     Beeper.tolerance = (double.tryParse(prefs.getString('tol') ?? '') ?? 2) / 100;
+    if (stakeMode == 'hat') {
+      final l = stakeLine;
+      if (l == null || stale || Gnss.fix == 0 || !Link.connected) { Beeper.distance = null; return; }
+      final yx = currentYX();
+      Beeper.distance = l.at(yx[0], yx[1]).o.abs(); // hatta dik uzaklık
+      return;
+    }
     if (t == null || stale || Gnss.fix == 0 || !Link.connected) {
       Beeper.distance = null;
       return;
@@ -596,6 +604,129 @@ class _StakePageState extends State<StakePage> {
     setState(() {});
   }
 
+  // ---------- Hat (kenar) aplikasyonu ----------
+  Future<Pt?> pickPoint(String title) async {
+    final all = [...stake, ...loadPts('measured')];
+    if (all.isEmpty) { toast(context, 'Önce nokta yükle ya da ölç'); return null; }
+    return showDialog<Pt>(
+        context: context,
+        builder: (c) => SimpleDialog(
+            title: Text(title),
+            children: all
+                .map((p) => SimpleDialogOption(
+                    onPressed: () => Navigator.pop(c, p), child: Text('${p.name}   Y ${f3(p.y)}  X ${f3(p.x)}')))
+                .toList()));
+  }
+
+  Future<void> pickLine() async {
+    final a = await pickPoint('Hattın başı (A)');
+    if (a == null || !mounted) return;
+    final b = await pickPoint('Hattın sonu (B)');
+    if (b == null) return;
+    if (a.name == b.name && a.y == b.y && a.x == b.x) { if (mounted) toast(context, 'A ve B aynı olamaz'); return; }
+    setState(() => stakeLine = StakeLine(a, b, '${a.name}→${b.name}'));
+  }
+
+  Future<List<String>?> askNums(String title, List<String> labels, List<String> defaults) {
+    final cs = [for (final d in defaults) TextEditingController(text: d)];
+    return showDialog<List<String>>(
+        context: context,
+        builder: (c) => AlertDialog(
+              title: Text(title),
+              content: Column(mainAxisSize: MainAxisSize.min, children: [
+                for (var i = 0; i < labels.length; i++)
+                  TextField(controller: cs[i], decoration: InputDecoration(labelText: labels[i]),
+                      keyboardType: i == labels.length - 1 && labels[i].contains('Ad')
+                          ? TextInputType.text
+                          : const TextInputType.numberWithOptions(decimal: true, signed: true)),
+              ]),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(c), child: const Text('Vazgeç')),
+                TextButton(onPressed: () => Navigator.pop(c, cs.map((e) => e.text.trim()).toList()), child: const Text('Tamam')),
+              ],
+            ));
+  }
+
+  Future<void> stationOffset() async {
+    final l = stakeLine;
+    if (l == null) return;
+    final r = await askNums('Hat üzerinde nokta', ["A'dan uzaklık / istasyon (m)", 'Ofset (m, + sağ, − sol)', 'Ad'],
+        ['0', '0', 'S1']);
+    if (r == null) return;
+    final sv = double.tryParse(r[0].replaceAll(',', '.')), ov = double.tryParse(r[1].replaceAll(',', '.'));
+    if (sv == null || ov == null) { if (mounted) toast(context, 'Değer hatalı'); return; }
+    final p = l.pointAt(sv, ov, r[2].isEmpty ? 'S1' : r[2]);
+    setState(() { target = p; stakeMode = 'nokta'; });
+    if (mounted) toast(context, '${p.name} hedef yapıldı (Nokta modu)');
+  }
+
+  Future<void> divideLine() async {
+    final l = stakeLine;
+    if (l == null) return;
+    final r = await askNums('Hattı böl (${l.length.toStringAsFixed(3)} m)', ['Aralık (m)', 'Nokta adı öneki (Ad)'], ['5', 'H']);
+    if (r == null) return;
+    final st = double.tryParse(r[0].replaceAll(',', '.'));
+    if (st == null || st <= 0) { if (mounted) toast(context, 'Aralık hatalı'); return; }
+    final pts = l.divide(st, r[1].isEmpty ? 'H' : r[1]);
+    for (final p in pts) { stake.removeWhere((e) => e.name == p.name); stake.add(p); }
+    savePts('stake', stake);
+    setState(() {});
+    if (mounted) toast(context, '${pts.length} nokta aplikasyon listesine eklendi');
+  }
+
+  List<Widget> lineView(double tolM) {
+    final l = stakeLine;
+    final widgets = <Widget>[
+      Text(l == null
+              ? 'Hat: (seçilmedi)'
+              : 'Hat: ${l.a.name} → ${l.b.name}   ${l.length.toStringAsFixed(3)} m   semt ${l.azimuth.toStringAsFixed(1)}°',
+          style: const TextStyle(color: acc, fontSize: 16)),
+      row2(btn('İki noktadan seç', pickLine), btn('Ters çevir', () {
+        if (l != null) setState(() => l.reverse());
+      })),
+      const Padding(
+        padding: EdgeInsets.only(top: 6),
+        child: Text('İpucu: Harita sekmesinde bir parsel kenarına uzun basarak da hat seçebilirsin.',
+            style: TextStyle(color: dim, fontSize: 12)),
+      ),
+    ];
+    if (l == null) return widgets;
+    String big = 'Konum yok', s1 = '', s2 = '';
+    double? az;
+    var ok = false;
+    if (Gnss.fix > 0) {
+      final yx = currentYX();
+      final r = l.at(yx[0], yx[1]);
+      ok = r.o.abs() <= tolM;
+      final od = r.o.abs() < 10 ? r.o.abs().toStringAsFixed(3) : r.o.abs().toStringAsFixed(1);
+      big = ok ? 'HATTA' : (r.o > 0 ? '◀ SOLA $od m' : 'SAĞA $od m ▶');
+      if (r.before) {
+        s1 = "A'nın ${(-r.s).toStringAsFixed(2)} m gerisindesin";
+      } else if (r.after) {
+        s1 = "B'yi ${(r.s - r.length).toStringAsFixed(2)} m geçtin";
+      } else {
+        s1 = "A'dan ${r.s.toStringAsFixed(3)} m  /  B'ye ${(r.length - r.s).toStringAsFixed(3)} m";
+      }
+      if (!r.footZ.isNaN) {
+        final dz = r.footZ - zGround();
+        s2 = 'Hat kotu ${f3(r.footZ)}   ΔZ ${dz >= 0 ? 'dolgu' : 'kazı'} ${dz.abs().toStringAsFixed(3)}';
+      }
+      final dy = r.footY - yx[0], dx = r.footX - yx[1];
+      if (sqrt(dy * dy + dx * dx) > 1e-4) az = (atan2(dy, dx) * 180 / pi + 360) % 360;
+    }
+    widgets.addAll([
+      SizedBox(height: 190, child: CustomPaint(painter: ArrowPainter(az, ok))),
+      const Text('Ok: hatta en kısa yol (yukarı = kuzey). Sağ/sol, A→B yönüne bakarak.',
+          textAlign: TextAlign.center, style: TextStyle(color: dim, fontSize: 11)),
+      Text(big, textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: ok ? green : null)),
+      Text(s1, textAlign: TextAlign.center, style: const TextStyle(fontSize: 18, fontFamily: 'Menlo')),
+      if (s2.isNotEmpty) Text(s2, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13, color: dim, fontFamily: 'Menlo')),
+      row2(btn('İstasyon / ofset ile nokta', stationOffset), btn('Hattı böl', divideLine)),
+    ]);
+    return widgets;
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = target;
@@ -617,16 +748,30 @@ class _StakePageState extends State<StakePage> {
     } else if (t != null) {
       dist = 'Konum yok';
     }
+    final tolM = (double.tryParse(tol.text) ?? 2) / 100;
     return ListView(padding: const EdgeInsets.all(14), children: [
-      Text(t == null ? 'Hedef: (seçilmedi)' : 'Hedef: ${t.name}   Y ${f3(t.y)}  X ${f3(t.x)}',
-          style: const TextStyle(color: acc, fontSize: 16)),
-      row2(btn('Listeden seç', pick), btn('Elle gir', manual)),
-      row2(btn('◀ Önceki', () => step(-1)), btn('Sonraki ▶', () => step(1))),
-      SizedBox(height: 210, child: CustomPaint(painter: ArrowPainter(az, ok))),
-      Text(dist, textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 34, fontWeight: FontWeight.bold, color: ok ? green : null)),
-      Text(dir, textAlign: TextAlign.center, style: const TextStyle(fontSize: 20, fontFamily: 'Menlo')),
-      Text(small, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: dim, fontFamily: 'Menlo')),
+      SegmentedButton<String>(
+        segments: const [
+          ButtonSegment(value: 'nokta', label: Text('Nokta'), icon: Icon(Icons.place)),
+          ButtonSegment(value: 'hat', label: Text('Hat / kenar'), icon: Icon(Icons.timeline)),
+        ],
+        selected: {stakeMode},
+        onSelectionChanged: (v) => setState(() => stakeMode = v.first),
+      ),
+      const SizedBox(height: 8),
+      if (stakeMode == 'hat')
+        ...lineView(tolM)
+      else ...[
+        Text(t == null ? 'Hedef: (seçilmedi)' : 'Hedef: ${t.name}   Y ${f3(t.y)}  X ${f3(t.x)}',
+            style: const TextStyle(color: acc, fontSize: 16)),
+        row2(btn('Listeden seç', pick), btn('Elle gir', manual)),
+        row2(btn('◀ Önceki', () => step(-1)), btn('Sonraki ▶', () => step(1))),
+        SizedBox(height: 210, child: CustomPaint(painter: ArrowPainter(az, ok))),
+        Text(dist, textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 34, fontWeight: FontWeight.bold, color: ok ? green : null)),
+        Text(dir, textAlign: TextAlign.center, style: const TextStyle(fontSize: 20, fontFamily: 'Menlo')),
+        Text(small, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: dim, fontFamily: 'Menlo')),
+      ],
       title('Ayarlar'),
       TextField(controller: tol, keyboardType: TextInputType.number,
           decoration: const InputDecoration(labelText: 'Tolerans (cm)'), onChanged: (v) => prefs.setString('tol', v)),

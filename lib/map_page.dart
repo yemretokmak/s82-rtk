@@ -9,6 +9,7 @@ import 'gnss.dart';
 import 'link.dart';
 import 'main.dart';
 import 'ncz.dart';
+import 'stake_line.dart';
 
 /// Harita: OSM / uydu altlık; NCZ çizimi, aplikasyon ve ölçülen noktalar, konum, hedef çizgisi.
 class MapPage extends StatefulWidget {
@@ -116,7 +117,18 @@ class _MapPageState extends State<MapPage> {
 
     // Hedef bilgisi
     String banner = '';
-    if (t != null && hasPos) {
+    final sl = stakeLine;
+    if (stakeMode == 'hat' && sl != null) {
+      if (hasPos) {
+        final yx = currentYX();
+        final r = sl.at(yx[0], yx[1]);
+        final tol = (double.tryParse(prefs.getString('tol') ?? '') ?? 2) / 100;
+        banner = '${r.o.abs() <= tol ? 'HATTA' : (r.o > 0 ? '◀ SOLA' : 'SAĞA ▶')} ${r.o.abs().toStringAsFixed(3)} m   '
+            "A'dan ${r.s.toStringAsFixed(2)} / ${r.length.toStringAsFixed(2)}";
+      } else {
+        banner = 'Hat: ${sl.length.toStringAsFixed(2)} m (konum yok)';
+      }
+    } else if (t != null && hasPos) {
       final yx = currentYX();
       final dy = t.y - yx[0], dx = t.x - yx[1];
       final d = sqrt(dy * dy + dx * dx);
@@ -138,6 +150,20 @@ class _MapPageState extends State<MapPage> {
           maxZoom: 28,
           backgroundColor: const Color(0xFF15181D),
           onMapReady: () => ready = true,
+          // Parsel kenarına uzun bas: hat aplikasyonu için kenar seç
+          onLongPress: (tapPos, p) {
+            final d = drawing;
+            if (d == null) { toast(context, 'Kenar seçmek için önce NCZ çizimi yükle'); return; }
+            final yx = Tm.forward(p.latitude, p.longitude, drawZone);
+            final seg = nearestSegment([for (final e in d.lines) e.pts], yx[0], yx[1]);
+            final mPerPx = 156543.03392 * cos(p.latitude * pi / 180) / pow(2, zoom);
+            if (seg == null || seg.$3 > 30 * mPerPx) { toast(context, 'Yakında kenar yok, çizgiye daha yakın bas'); return; }
+            setState(() {
+              stakeLine = StakeLine(seg.$1, seg.$2, 'Kenar');
+              stakeMode = 'hat';
+            });
+            toast(context, 'Hat seçildi: ${stakeLine!.length.toStringAsFixed(3)} m — Aplikasyon > Hat');
+          },
           onPositionChanged: (cam, gesture) {
             zoom = cam.zoom;
             if (gesture && follow) setState(() => follow = false);
@@ -162,7 +188,20 @@ class _MapPageState extends State<MapPage> {
           const TmGrid(),
           PolylineLayer(polylines: [
             ...drawLines(),
-            if (t != null && hasPos)
+            if (stakeLine != null)
+              Polyline(
+                points: [ll(stakeLine!.a.y, stakeLine!.a.x), ll(stakeLine!.b.y, stakeLine!.b.x)],
+                color: Colors.pinkAccent,
+                strokeWidth: stakeMode == 'hat' ? 5 : 2,
+              ),
+            if (stakeMode == 'hat' && stakeLine != null && hasPos)
+              Polyline(
+                points: [me, () { final yx = currentYX(); final r = stakeLine!.at(yx[0], yx[1]); return ll(r.footY, r.footX); }()],
+                color: Colors.redAccent,
+                strokeWidth: 2,
+                pattern: StrokePattern.dashed(segments: const [8, 6]),
+              ),
+            if (stakeMode == 'nokta' && t != null && hasPos)
               Polyline(
                 points: [me, ll(t.y, t.x)],
                 color: Colors.redAccent,
