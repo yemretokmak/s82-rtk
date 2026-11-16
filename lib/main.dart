@@ -1,12 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:universal_ble/universal_ble.dart';
@@ -16,6 +14,8 @@ import 'beeper.dart';
 import 'link.dart';
 import 'map_page.dart';
 import 'ncz.dart';
+import 'project.dart';
+import 'projects_page.dart';
 
 const acc = Color(0xFFFFB020);
 const green = Color(0xFF3CC85A);
@@ -30,7 +30,7 @@ void main() async {
   prefs = await SharedPreferences.getInstance();
   Ble.init();
   Spp.init();
-  await loadDrawing();
+  await Projects.init(prefs);
   Beeper.enabled = prefs.getBool('beep') ?? true;
   Beeper.startDist = double.tryParse(prefs.getString('beepStart') ?? '') ?? 3.0;
   await Beeper.init();
@@ -66,20 +66,9 @@ double pco() => double.tryParse((prefs.getString('pco') ?? '0.0884').replaceAll(
 /// Zemin kotu = GGA kotu (faz merkezi) - alet yüksekliği - faz merkezi ofseti
 double zGround() => Gnss.alt - antH() - pco();
 
-NczDrawing? drawing;
-String drawingName = '';
-
-Future<File> _drawingFile() async => File('${(await getApplicationDocumentsDirectory()).path}/cizim.ncz');
-
-Future<void> loadDrawing() async {
-  try {
-    final f = await _drawingFile();
-    if (await f.exists()) {
-      drawing = Ncz.parse(await f.readAsBytes());
-      drawingName = prefs.getString('drawingName') ?? 'cizim.ncz';
-    }
-  } catch (_) {}
-}
+/// Aktif projenin çizimi
+NczDrawing? get drawing => Projects.drawing;
+String get drawingName => Projects.cur.drawingName;
 
 /// NCZ / NCN / TXT dosyası aç. NCZ: çizim haritaya, noktalar aplikasyon listesine.
 Future<String> importFile() async {
@@ -91,10 +80,7 @@ Future<String> importFile() async {
   if (name.toLowerCase().endsWith('.ncz')) {
     final d = Ncz.parse(bytes);
     if (d.entities.isEmpty) return 'NCZ okunamadı ya da boş';
-    drawing = d;
-    drawingName = name;
-    prefs.setString('drawingName', name);
-    await (await _drawingFile()).writeAsBytes(bytes);
+    await Projects.setDrawing(name, bytes, d);
     pts = d.points.where((e) => e.name.isNotEmpty).map((e) => Pt(e.name, e.pts[0][0], e.pts[0][1], e.pts[0][2], e.layerName)).toList();
     var warn = '';
     if (d.zone != 0 && d.zone != cm()) warn = '\nUYARI: çizim DOM ${d.zone}, uygulama DOM ${cm()}';
@@ -112,8 +98,8 @@ Future<String> importFile() async {
   return '$name: ${pts.length} nokta aplikasyon listesine eklendi';
 }
 
-List<Pt> loadPts(String key) => Pt.parseText(prefs.getString(key) ?? '');
-void savePts(String key, List<Pt> l) => prefs.setString(key, l.map((p) => p.fmt()).join('\n'));
+List<Pt> loadPts(String key) => Projects.get(key);
+void savePts(String key, List<Pt> l) => Projects.put(key, l);
 
 class Home extends StatefulWidget {
   const Home({super.key});
@@ -181,7 +167,32 @@ class _HomeState extends State<Home> {
               ),
             ]),
           ),
-          Expanded(child: [ConnectPage(), StatusPage(), MeasurePage(), StakePage(), MapPage()][tab]),
+          Material(
+            color: const Color(0xFF181B21),
+            child: InkWell(
+              onTap: () async {
+                await Navigator.push(context, MaterialPageRoute(builder: (_) => const ProjectsPage()));
+                setState(() {});
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                child: Row(children: [
+                  const Icon(Icons.folder_open, size: 18, color: acc),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(Projects.cur.name,
+                          overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold))),
+                  const Text('Projeler', style: TextStyle(color: dim, fontSize: 12)),
+                  const Icon(Icons.chevron_right, size: 18, color: dim),
+                ]),
+              ),
+            ),
+          ),
+          // Proje değişince sayfalar sıfırdan kurulsun (eski listeler kalmasın)
+          Expanded(
+              child: KeyedSubtree(
+                  key: ValueKey('${Projects.cur.id}-$tab'),
+                  child: [ConnectPage(), StatusPage(), MeasurePage(), StakePage(), MapPage()][tab])),
         ]),
       ),
       bottomNavigationBar: NavigationBar(
@@ -360,7 +371,7 @@ class _ConnectPageState extends State<ConnectPage> {
       const Text('ITRF96 → TM 3° (GRS80, k=1, sağa +500000). 0 = otomatik (Bodrum/Milas → 27)',
           style: TextStyle(color: dim, fontSize: 13)),
       TextField(controller: cmC, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Orta meridyen')),
-      btn('Kaydet', () { prefs.setString('cm', cmC.text.trim()); toast(context, 'DOM: ${cm()}'); }),
+      btn('Kaydet', () { prefs.setString('cm', cmC.text.trim()); Projects.setCm(cmC.text.trim()); toast(context, 'DOM: ${cm()}'); }),
       title('Anten'),
       const Text('Zemin Z = alıcı kotu − alet yüksekliği − faz merkezi ofseti. '
           'Alet yüksekliğini Ölçüm sekmesinden girersin. S82 etiketi: alttan faz merkezine L1 = 88,4 mm.',
