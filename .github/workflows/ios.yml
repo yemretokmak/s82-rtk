@@ -46,6 +46,13 @@ jobs:
           flutter-version: 3.32.8   # Android 5.1 (API 22) desteği olan son sürüm
           cache: true
       - run: flutter pub get
+      # universal_ble 3.x Kotlin eklentisini AGP 9'a güvenip uygulamıyor; AGP 8'de biz ekliyoruz
+      - name: universal_ble Kotlin yaması (AGP 8)
+        run: |
+          for f in ${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/universal_ble-*/android/build.gradle; do
+            grep -q "kotlin-android" "$f" || sed -i "s/^apply plugin: 'com.android.library'/apply plugin: 'com.android.library'\napply plugin: 'kotlin-android'/" "$f"
+            grep -n "apply plugin" "$f"
+          done
       - run: flutter build apk --release
       - run: cp build/app/outputs/flutter-apk/app-release.apk S82RTK.apk
       - uses: actions/upload-artifact@v4

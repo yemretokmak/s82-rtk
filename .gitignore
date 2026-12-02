@@ -51,3 +51,4 @@ app.*.map.json
 test/data/
 android/build/
 
+android/.kotlin/
