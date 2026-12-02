@@ -43,7 +43,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.47.9
+          flutter-version: 3.32.8   # Android 5.1 (API 22) desteği olan son sürüm
           cache: true
       - run: flutter pub get
       - run: flutter build apk --release

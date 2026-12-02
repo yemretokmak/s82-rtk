@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothSocket
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
@@ -33,8 +34,11 @@ class MainActivity : FlutterActivity() {
     private fun emit(m: Map<String, Any>) = main.post { sink?.success(m) }
     private fun state(ok: Boolean, msg: String) = emit(mapOf("t" to "state", "ok" to ok, "msg" to msg))
 
-    private fun hasPerm() = Build.VERSION.SDK_INT < 31 ||
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    private fun hasPerm(): Boolean {
+        if (Build.VERSION.SDK_INT >= 31)
+            return checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        return true
+    }
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
@@ -47,7 +51,7 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "bonded" -> {
                     if (!hasPerm()) {
-                        requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 7)
+                        if (Build.VERSION.SDK_INT >= 31) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 7)
                         res.error("perm", "Bluetooth izni gerekli, izin verip tekrar deneyin", null); return@setMethodCallHandler
                     }
                     try {
@@ -131,17 +135,18 @@ class MainActivity : FlutterActivity() {
             if (i > n - fade) a *= (n - i).toDouble() / fade
             (Math.sin(2 * Math.PI * hz * i / rate) * a * 32767).toInt().toShort()
         }
-        val t = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder()
+        // API 21+ yapıcısı (AudioTrack.Builder API 23 ister; Android 5.1 için bu)
+        val t = AudioTrack(
+            AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-            .setAudioFormat(AudioFormat.Builder()
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+            AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(rate)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-            .setTransferMode(AudioTrack.MODE_STATIC)
-            .setBufferSizeInBytes(n * 2)
-            .build()
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
+            n * 2,
+            AudioTrack.MODE_STATIC,
+            AudioManager.AUDIO_SESSION_ID_GENERATE)
         t.write(pcm, 0, n)
         return t
     }

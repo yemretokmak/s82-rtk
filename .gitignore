@@ -50,3 +50,4 @@ app.*.map.json
 # Kullanıcı verisi: herkese açık depoya konmaz
 test/data/
 android/build/
+

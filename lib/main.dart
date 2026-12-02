@@ -73,9 +73,10 @@ String get drawingName => Projects.cur.drawingName;
 
 /// NCZ / NCN / TXT dosyası aç. NCZ: çizim haritaya, noktalar aplikasyon listesine.
 Future<String> importFile() async {
-  final f = await FilePicker.pickFile(type: FileType.any);
-  if (f == null) return '';
-  final bytes = await f.readAsBytes();
+  final res = await FilePicker.platform.pickFiles(type: FileType.any, withData: true);
+  final f = res?.files.firstOrNull;
+  if (f == null || f.bytes == null) return '';
+  final bytes = f.bytes!;
   final name = f.name;
   List<Pt> pts;
   if (name.toLowerCase().endsWith('.ncz')) {
