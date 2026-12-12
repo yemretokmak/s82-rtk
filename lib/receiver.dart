@@ -31,10 +31,11 @@ class Receivers {
   static final List<Receiver> all = [];
   static late Receiver cur;
 
-  /// Bilinen alıcılar. S82: etiket "L1 = 88,4 mm"; X91: IGS kalibrasyonu CHCX91+S L1 U = 80,68 mm.
+  /// Bilinen alıcılar. S82: etiket "L1 = 88,4 mm"; X91: CHC kumanda yazılımı anten tablosu "Alt" = 0,0910 m
+  /// (IGS CHCX91+S kalibrasyonu L1 U = 80,68 mm; CHC'nin kendi değeri esas alındı).
   static List<Receiver> defaults() => [
         Receiver('s82', 'South S82', 0.0884),
-        Receiver('x91', 'CHC X91', 0.0807),
+        Receiver('x91', 'CHC X91', 0.0910),
       ];
 
   static void init(SharedPreferences prefs) {

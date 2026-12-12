@@ -12,7 +12,7 @@ void main() {
     expect(Receivers.cur.pco, closeTo(0.09, 1e-9));
     expect(Receivers.cur.devId, 'AA:BB');
     final x91 = Receivers.all[1];
-    expect(x91.pco, closeTo(0.0807, 1e-9));
+    expect(x91.pco, closeTo(0.0910, 1e-9));
     Receivers.select(x91);
     Receivers.rememberDevice('spp', 'CC:DD', 'X91');
     // yeniden açılış: seçim ve cihazlar korunur
