@@ -16,6 +16,7 @@ import 'map_page.dart';
 import 'ncz.dart';
 import 'project.dart';
 import 'projects_page.dart';
+import 'receiver.dart';
 import 'stake_line.dart';
 
 const acc = Color(0xFFFFB020);
@@ -32,6 +33,7 @@ void main() async {
   Ble.init();
   Spp.init();
   await Projects.init(prefs);
+  Receivers.init(prefs);
   Beeper.enabled = prefs.getBool('beep') ?? true;
   Beeper.startDist = double.tryParse(prefs.getString('beepStart') ?? '') ?? 3.0;
   await Beeper.init();
@@ -62,7 +64,8 @@ List<double> currentYX() => Tm.forward(Gnss.lat, Gnss.lon, cm());
 double antH() => double.tryParse((prefs.getString('antH') ?? '2.000').replaceAll(',', '.')) ?? 2.0;
 
 /// Anten altından faz merkezine (S82 etiketi: L1 = 88,4 mm)
-double pco() => double.tryParse((prefs.getString('pco') ?? '0.0884').replaceAll(',', '.')) ?? 0.0884;
+/// Aktif alıcı profilinin faz merkezi ofseti (S82: 0.0884, X91: 0.0807)
+double pco() => Receivers.cur.pco;
 
 /// Zemin kotu = GGA kotu (faz merkezi) - alet yüksekliği - faz merkezi ofseti
 double zGround() => Gnss.alt - antH() - pco();
@@ -170,7 +173,7 @@ class _HomeState extends State<Home> {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                    'Uydu ${Gnss.sats}/${Gnss.satsInView}   $sig   h=${antH().toStringAsFixed(3)}\nNTRIP: ${Ntrip.status}'
+                    '${Receivers.cur.name} · Uydu ${Gnss.sats}/${Gnss.satsInView}   $sig   h=${antH().toStringAsFixed(3)}\nNTRIP: ${Ntrip.status}'
                     '${Gnss.diffAge >= 0 ? '  yaş ${Gnss.diffAge.toStringAsFixed(0)}s' : ''}',
                     style: const TextStyle(fontSize: 12)),
               ),
@@ -245,7 +248,7 @@ class ConnectPage extends StatefulWidget {
 
 class _ConnectPageState extends State<ConnectPage> {
   final host = ctl('host'), port = ctl('port', '2101'), user = ctl('user'), pass = ctl('pass'),
-      mount = ctl('mount'), cmC = ctl('cm', '0'), pcoC = ctl('pco', '0.0884');
+      mount = ctl('mount'), cmC = ctl('cm', '0');
 
   void save() {
     prefs.setString('host', host.text.trim());
@@ -255,11 +258,53 @@ class _ConnectPageState extends State<ConnectPage> {
     prefs.setString('mount', mount.text.trim());
   }
 
+  /// Alıcı profili ekle / düzenle / sil
+  Future<void> editReceiver(Receiver? r) async {
+    final nameC = TextEditingController(text: r?.name ?? '');
+    final pcoC = TextEditingController(text: r == null ? '' : (r.pco * 1000).toStringAsFixed(1));
+    final res = await showDialog<String>(
+        context: context,
+        builder: (c) => AlertDialog(
+              title: Text(r == null ? 'Yeni alıcı' : 'Alıcıyı düzenle'),
+              content: Column(mainAxisSize: MainAxisSize.min, children: [
+                TextField(controller: nameC, decoration: const InputDecoration(labelText: 'Ad (ör. South S82)')),
+                TextField(
+                    controller: pcoC,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                        labelText: 'Faz merkezi ofseti (mm)', helperText: 'Alıcının altından L1 faz merkezine')),
+              ]),
+              actions: [
+                if (r != null)
+                  TextButton(onPressed: () => Navigator.pop(c, 'sil'), child: const Text('Sil', style: TextStyle(color: red))),
+                TextButton(onPressed: () => Navigator.pop(c), child: const Text('Vazgeç')),
+                TextButton(onPressed: () => Navigator.pop(c, 'ok'), child: const Text('Kaydet')),
+              ],
+            ));
+    if (!mounted || res == null) return;
+    if (res == 'sil') {
+      if (!Receivers.remove(r!)) toast(context, 'Son alıcı silinemez');
+      setState(() {});
+      return;
+    }
+    final mm = double.tryParse(pcoC.text.replaceAll(',', '.'));
+    if (mm == null || mm < 0 || mm > 500) { toast(context, 'Ofset mm olarak 0–500 arası olmalı'); return; }
+    setState(() {
+      if (r == null) {
+        Receivers.select(Receivers.add(nameC.text, mm / 1000));
+      } else {
+        if (nameC.text.trim().isNotEmpty) r.name = nameC.text.trim();
+        r.pco = mm / 1000;
+        Receivers.update();
+      }
+    });
+  }
+
   Future<void> sppPick() async {
     try {
       final l = await Spp.bonded();
       if (!mounted) return;
-      if (l.isEmpty) { toast(context, 'Önce Android ayarlarından S82 ile eşleştir'); return; }
+      if (l.isEmpty) { toast(context, 'Önce Android ayarlarından alıcıyla eşleştir'); return; }
       final d = await showDialog<Map>(
           context: context,
           builder: (c) => SimpleDialog(
@@ -269,9 +314,7 @@ class _ConnectPageState extends State<ConnectPage> {
                       onPressed: () => Navigator.pop(c, m), child: Text('${m['name']}\n${m['address']}')))
                   .toList()));
       if (d == null) return;
-      prefs.setString('lastId', d['address'] as String);
-      prefs.setString('lastName', d['name'] as String);
-      prefs.setString('lastMode', 'spp');
+      Receivers.rememberDevice('spp', d['address'] as String, d['name'] as String);
       Spp.connect(d['address'] as String);
     } on PlatformException catch (e) {
       if (mounted) toast(context, e.message ?? 'Bluetooth hatası');
@@ -306,9 +349,7 @@ class _ConnectPageState extends State<ConnectPage> {
                                 title: Text(e.value),
                                 subtitle: Text(e.key, style: const TextStyle(fontSize: 11)),
                                 onTap: () {
-                                  prefs.setString('lastId', e.key);
-                                  prefs.setString('lastName', e.value);
-                                  prefs.setString('lastMode', 'ble');
+                                  Receivers.rememberDevice('ble', e.key, e.value);
                                   Navigator.pop(dc);
                                   Ble.connect(e.key, e.value);
                                 }))
@@ -325,19 +366,44 @@ class _ConnectPageState extends State<ConnectPage> {
   @override
   Widget build(BuildContext context) {
     return ListView(padding: const EdgeInsets.all(14), children: [
-      title('S82 bağlantısı'),
+      title('Alıcı'),
+      Row(children: [
+        Expanded(
+          child: DropdownButton<String>(
+            isExpanded: true,
+            value: Receivers.cur.id,
+            items: [
+              for (final r in Receivers.all)
+                DropdownMenuItem(value: r.id, child: Text('${r.name}   (${(r.pco * 1000).toStringAsFixed(1)} mm)')),
+            ],
+            onChanged: (id) {
+              if (id == null || id == Receivers.cur.id) return;
+              final r = Receivers.all.firstWhere((e) => e.id == id);
+              if (Link.connected) Link.disconnect();
+              setState(() => Receivers.select(r));
+              toast(context, '${r.name} seçildi. "Bağlan" ile bağlan.');
+            },
+          ),
+        ),
+        IconButton(tooltip: 'Düzenle', icon: const Icon(Icons.edit), onPressed: () => editReceiver(Receivers.cur)),
+        IconButton(tooltip: 'Yeni alıcı', icon: const Icon(Icons.add), onPressed: () => editReceiver(null)),
+      ]),
+      Text(Receivers.cur.devId.isEmpty
+              ? 'Bluetooth cihazı: seçilmedi'
+              : 'Bluetooth cihazı: ${Receivers.cur.devName} (${Receivers.cur.devMode == 'spp' ? 'doğrudan' : 'ESP32 köprü'})',
+          style: const TextStyle(color: dim, fontSize: 13)),
+      const SizedBox(height: 6),
       Text('${Link.status}\nGelen: ${Link.bytesIn} bayt, NMEA satırı: ${Gnss.nmeaCount}'
           '${Gnss.board.isNotEmpty ? '\nKart: ${Gnss.board}' : ''}'),
-      if (Link.sppAvailable) btn('S82 (Bluetooth) – eşleşmiş cihaz seç', sppPick),
-      btn('ESP32 köprüyü ara (BLE)', scan),
       row2(
-          btn('Son cihaza bağlan', () {
-            final id = prefs.getString('lastId');
-            final mode = prefs.getString('lastMode');
-            if (id == null) { toast(context, 'Önce cihaz seç'); return; }
-            if (mode == 'spp') { Spp.connect(id); } else { Ble.connect(id, prefs.getString('lastName') ?? id); }
+          btn('Bağlan', () {
+            final r = Receivers.cur;
+            if (r.devId.isEmpty) { toast(context, 'Önce bu alıcı için Bluetooth cihazı seç'); return; }
+            if (r.devMode == 'spp') { Spp.connect(r.devId); } else { Ble.connect(r.devId, r.devName); }
           }, green),
           btn('Kes', () => Link.disconnect(), red)),
+      if (Link.sppAvailable) btn('Bluetooth cihazı seç (eşleşmiş)', sppPick),
+      btn('ESP32 köprüyü ara (BLE)', scan),
       title('TUSAGA-Aktif (NTRIP)'),
       TextField(controller: host, decoration: const InputDecoration(labelText: 'Sunucu adresi (IP)')),
       TextField(controller: port, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Port')),
@@ -382,17 +448,10 @@ class _ConnectPageState extends State<ConnectPage> {
       TextField(controller: cmC, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Orta meridyen')),
       btn('Kaydet', () { prefs.setString('cm', cmC.text.trim()); Projects.setCm(cmC.text.trim()); toast(context, 'DOM: ${cm()}'); }),
       title('Anten'),
-      const Text('Zemin Z = alıcı kotu − alet yüksekliği − faz merkezi ofseti. '
-          'Alet yüksekliğini Ölçüm sekmesinden girersin. S82 etiketi: alttan faz merkezine L1 = 88,4 mm.',
-          style: TextStyle(color: dim, fontSize: 13)),
-      TextField(controller: pcoC, keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Faz merkezi ofseti (m)')),
-      btn('Kaydet', () {
-        final x = double.tryParse(pcoC.text.replaceAll(',', '.'));
-        if (x == null || x < 0 || x > 0.5) { toast(context, 'Geçersiz değer'); return; }
-        prefs.setString('pco', pcoC.text.replaceAll(',', '.'));
-        toast(context, 'Faz merkezi ofseti: ${pco().toStringAsFixed(4)} m');
-      }),
+      Text('Zemin Z = alıcı kotu − alet yüksekliği − faz merkezi ofseti. '
+          'Ofset seçili alıcının profilinde: ${Receivers.cur.name} = ${(pco() * 1000).toStringAsFixed(1)} mm. '
+          'Değiştirmek için yukarıdaki kalem simgesi.',
+          style: const TextStyle(color: dim, fontSize: 13)),
     ]);
   }
 }
@@ -472,7 +531,7 @@ class _MeasurePageState extends State<MeasurePage> {
     }
     measuring = false;
     if (k < n) { setState(() => prog = 'İptal / zaman aşımı ($k/$n)'); return; }
-    final p = Pt(nm, sy / k, sx / k, sz / k, '${allFix ? 'FIX' : 'FLOAT/TEKIL'} h=${antH().toStringAsFixed(3)}');
+    final p = Pt(nm, sy / k, sx / k, sz / k, '${allFix ? 'FIX' : 'FLOAT/TEKIL'} h=${antH().toStringAsFixed(3)} ${Receivers.cur.name.replaceAll(' ', '_')}');
     pts.removeWhere((e) => e.name == nm);
     pts.add(p);
     savePts('measured', pts);
